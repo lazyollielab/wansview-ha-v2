@@ -1,9 +1,9 @@
 {
   "domain": "wansview",
   "name": "Wansview/AJCloud",
-  "codeowners": [],
+  "codeowners": ["@cash83"],
   "config_flow": true,
-  "documentation": "https://github.com/custom-components/wansview",
+  "documentation": "https://github.com/cash83/wansview-ha",
   "iot_class": "cloud_polling",
   "requirements": [
     "PyNaCl>=1.5.0",
