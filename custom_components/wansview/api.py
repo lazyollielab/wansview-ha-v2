@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from aiohttp import ClientResponseError, ClientSession
+from aiohttp import ClientError, ClientResponseError, ClientSession
 from nacl.public import Box, PrivateKey, PublicKey
 
 from .const import (
@@ -67,8 +67,8 @@ class WansviewDevice:
     @property
     def online(self) -> bool:
         if "onlineStatus" in self.base_info:
-            return self.base_info.get("onlineStatus") == 2
-        return self.raw.get("conStatus") == 1
+            return str(self.base_info.get("onlineStatus")) == "2"
+        return str(self.raw.get("conStatus")) == "1"
 
     @property
     def firmware_version(self) -> str | None:
@@ -276,19 +276,18 @@ class WansviewClient:
         )
 
         result = signin["result"]
-        self._access_token = result["accessToken"]
-        self._refresh_token = result["refreshToken"]
-        self._sign_token = result["signToken"]
-        self._uid = result["uid"]
+        try:
+            self._access_token = result["accessToken"]
+            self._refresh_token = result["refreshToken"]
+            self._sign_token = result["signToken"]
+            self._uid = result["uid"]
+        except (KeyError, TypeError) as err:
+            raise WansviewAuthError("Malformed signin response from AJCloud") from err
         self._access_expires_at = time.time() + int(result.get("accessExpiresIn", 7200)) - 60
         ident = result.get("ident") or {}
         self._country_code = (ident.get("region") or self._country_code).upper()
         self._continent_code = ident.get("continent") or self._continent_code
-        _LOGGER.debug(
-            "Login ok | uid=%s country=%s continent=%s access_prefix=%s sign_prefix=%s",
-            self._uid, self._country_code, self._continent_code,
-            (self._access_token or "")[:12], (self._sign_token or "")[:12],
-        )
+        _LOGGER.debug("Login ok | uid=%s country=%s continent=%s", self._uid, self._country_code, self._continent_code)
 
     async def async_refresh_token(self) -> None:
         await self.async_login()
@@ -536,6 +535,8 @@ class WansviewClient:
         orig_payload = payload
 
         if base_url:
+            if not base_url.startswith("https://"):
+                raise WansviewError("Refusing non-HTTPS gateway URL from device data")
             path = "/" + url.split("://", 1)[1].split("/", 1)[1]
             if path.startswith("/api/"):
                 path = path[4:]
@@ -550,42 +551,29 @@ class WansviewClient:
             if auth_header:
                 headers["Authorization"] = f"Bearer {self._access_token}"
             headers["X-UAC-Signature"] = self._signature(method, url, body)
-            if "device-list" in url:
-                path = "/" + url.split("://", 1)[1].split("/", 1)[1]
-                _LOGGER.debug(
-                    "Device-list signature debug | path=%s body_len=%s body_sha=%s "
-                    "sig=%s access_prefix=%s sign_prefix=%s",
-                    path,
-                    len(body.encode("utf-8")),
-                    hashlib.sha256(body.encode("utf-8")).hexdigest(),
-                    headers["X-UAC-Signature"],
-                    self._access_token[:24],
-                    self._sign_token[:12],
-                )
 
-        _LOGGER.debug(
-            "Request %s %s | signed=%s auth_header=%s | token_prefix=%s",
-            method, url, signed, auth_header,
-            (self._access_token or "")[:12] if signed else "-",
-        )
+        _LOGGER.debug("Request %s %s | signed=%s auth_header=%s", method, url, signed, auth_header)
 
-        async with self._session.request(method, url, data=body, headers=headers) as resp:
-            try:
-                resp.raise_for_status()
-                raw = await resp.read()
-            except ClientResponseError as err:
-                raise WansviewError(f"HTTP error from AJCloud: {err.status}") from err
+        try:
+            async with self._session.request(method, url, data=body, headers=headers) as resp:
+                try:
+                    resp.raise_for_status()
+                    raw = await resp.read()
+                except ClientResponseError as err:
+                    raise WansviewError(f"HTTP error from AJCloud: {err.status}") from err
+        except (ClientError, asyncio.TimeoutError) as err:
+            raise WansviewError(f"Connection error to AJCloud: {err}") from err
 
         content_encoding = resp.headers.get("Content-Encoding", "").lower()
         data = self._decode_json_response(raw, content_encoding, url)
 
         if data.get("status") != "ok" or data.get("code") not in (0, "0", None):
-            msg = data.get("message") or f"AJCloud error: {data!r}"
+            msg = data.get("message") or "AJCloud error"
             _LOGGER.warning(
                 "AJCloud error | %s %s | code=%s status=%s | msg=%s | body=%s",
                 method, url,
                 data.get("code"), data.get("status"),
-                msg, data,
+                msg, self._redact(data),
             )
             is_auth_error = any(
                 kw in msg.lower()
@@ -602,6 +590,19 @@ class WansviewClient:
                 )
             raise WansviewError(msg)
         return data
+
+    _SENSITIVE_KEYS = {"accesstoken", "refreshtoken", "signtoken", "password", "nonce", "authorization", "x-uac-signature"}
+
+    @classmethod
+    def _redact(cls, node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: ("***" if str(key).lower() in cls._SENSITIVE_KEYS else cls._redact(value))
+                for key, value in node.items()
+            }
+        if isinstance(node, list):
+            return [cls._redact(item) for item in node]
+        return node
 
     def _headers(self) -> dict[str, str]:
         return {

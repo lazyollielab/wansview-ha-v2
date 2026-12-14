@@ -46,6 +46,20 @@ def _stream_url(stream: dict[str, Any]) -> str | None:
     return url if isinstance(url, str) and url else None
 
 
+def _redact_url(url: str) -> str:
+    """Mask credentials embedded in a URL before exposing it as an attribute."""
+    parts = urlsplit(url)
+    if not parts.password and not parts.username:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{parts.username or ''}:***@{host}"
+    if parts.port:
+        netloc += f":{parts.port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 def _stream_url_for_device(device: WansviewDevice, stream: dict[str, Any]) -> str | None:
     """Build the RTSP URL per device using local IP, rtspConfig and local account.
 
@@ -242,7 +256,7 @@ class WansviewHighResLiveCamera(Camera):
         url = _stream_url_for_device(self._dev, stream)
         raw_url = _stream_url(stream)
         if raw_url:
-            attrs["rtsp_live_url"] = raw_url
+            attrs["rtsp_live_url"] = _redact_url(raw_url)
         info = self._dev.raw.get("info", {}) if isinstance(self._dev.raw, dict) else {}
         net_cfg = info.get("networkConfig", {}) if isinstance(info.get("networkConfig", {}), dict) else {}
         rtsp_cfg = info.get("rtspConfig", {}) if isinstance(info.get("rtspConfig", {}), dict) else {}

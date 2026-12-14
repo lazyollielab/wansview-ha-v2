@@ -11,7 +11,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Unable to connect or authenticate"
+      "cannot_connect": "Unable to connect to AJCloud",
+      "invalid_auth": "Invalid email or password"
     },
     "abort": {
       "already_configured": "This account is already configured"

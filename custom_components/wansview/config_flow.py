@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
+import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import WansviewClient, WansviewError
+from .api import WansviewAuthError, WansviewClient, WansviewError
 from .const import CONF_REGION, DOMAIN, REGION_EU, REGIONS
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,7 +35,10 @@ class WansviewConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 await client.async_login()
                 await client.async_devices()
-            except WansviewError as err:
+            except WansviewAuthError as err:
+                _LOGGER.warning("Wansview auth error: %s", err)
+                errors["base"] = "invalid_auth"
+            except (WansviewError, asyncio.TimeoutError, aiohttp.ClientError) as err:
                 _LOGGER.warning("Wansview setup error: %s", err)
                 errors["base"] = "cannot_connect"
             else:
